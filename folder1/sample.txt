@@ -1,0 +1,246 @@
+import React, { useMemo, useState } from "react"
+import {
+  AlignJustify,
+  CircleDot,
+  Droplets,
+  Heart,
+  Sparkles,
+  Sun,
+  Zap,
+} from "lucide-react"
+import type { VendorReportResponse } from "../../types/report"
+
+const tabs = ["FRONT", "LEFT", "RIGHT"] as const
+type Tab = (typeof tabs)[number]
+type StatusLevel = "good" | "attention" | "alert"
+
+type ConditionItem = { name: string; value: number; status: StatusLevel }
+type MetricItem = {
+  name: string
+  value: number
+  status: StatusLevel
+  description: string
+  icon: React.ComponentType<{ size?: number; className?: string }>
+}
+type Dot = { top: string; left: string }
+
+const clampPct = (n: unknown) => {
+  const v = typeof n === "number" ? n : Number(n)
+  if (!Number.isFinite(v)) return 0
+  return Math.max(0, Math.min(100, Math.round(v)))
+}
+
+const statusByValue = (value: number, mode: "higherBetter" | "higherWorse"): StatusLevel => {
+  const v = clampPct(value)
+  if (mode === "higherBetter") {
+    if (v >= 70) return "good"
+    if (v >= 40) return "attention"
+    return "alert"
+  }
+  if (v <= 30) return "good"
+  if (v <= 60) return "attention"
+  return "alert"
+}
+
+const angleKey = (t: Tab): "front" | "left" | "right" =>
+  t === "FRONT" ? "front" : t === "LEFT" ? "left" : "right"
+
+const pickReportImage = (raw: VendorReportResponse, tab: Tab) => {
+  const a = angleKey(tab)
+  const items = raw?.heatmaps?.images?.[a]?.individual_heatmaps ?? []
+  const combined = items.find((x) => String(x.disease_name).toLowerCase().includes("combined"))
+  return (combined?.url || items[0]?.url || "") as string
+}
+
+const toVM = (raw: VendorReportResponse, tab: Tab) => {
+  const a = angleKey(tab)
+
+  const angleAnalysis = (raw?.results?.healoncal_results?.individual_analyses ?? []).find(
+    (x) => x.angle === a
+  )
+
+  const angleMetrics = (angleAnalysis?.skin_health_metrics ?? {}) as Record<string, unknown>
+
+  const heatItems = raw?.heatmaps?.images?.[a]?.individual_heatmaps ?? []
+
+  const conditions: ConditionItem[] = heatItems
+    .filter((h) => !String(h.disease_name).toLowerCase().includes("combined"))
+    .map((h) => {
+      const value = clampPct(Number(h.confidence ?? 0) * 100)
+      return { name: String(h.disease_name ?? "Appearance Signals"), value, status: statusByValue(value, "higherWorse") }
+    })
+    .slice(0, 8)
+
+  const metricDefs = [
+    { key: "hydration_score", label: "Hydration", icon: Droplets, mode: "higherBetter", descGood: "Well supported hydration", descAttention: "Good but can improve", descAlert: "On the lower side" },
+    { key: "oiliness_score", label: "Oiliness", icon: Sparkles, mode: "higherWorse", descGood: "Balanced oil levels", descAttention: "Some shine or dryness swings", descAlert: "More noticeable imbalance" },
+    { key: "elasticity_score", label: "Elasticity", icon: Zap, mode: "higherBetter", descGood: "Good bounce and resilience", descAttention: "Could improve with consistency", descAlert: "On the lower side" },
+    { key: "radiance_score", label: "Radiance", icon: Sun, mode: "higherBetter", descGood: "Healthy visible glow", descAttention: "Low-moderate", descAlert: "Duller appearance" },
+    { key: "uv_damage_score", label: "UV Damage", icon: Sun, mode: "higherWorse", descGood: "Lower visible sun impact", descAttention: "Some visible sun impact", descAlert: "Higher visible sun impact" },
+    { key: "sensitivity_score", label: "Sensitivity", icon: Heart, mode: "higherWorse", descGood: "Less reactive signals", descAttention: "Can be reactive at times", descAlert: "More reactive signals" },
+    { key: "wrinkles_score", label: "Wrinkles", icon: AlignJustify, mode: "higherWorse", descGood: "Less visible lines", descAttention: "Visible fine lines", descAlert: "More noticeable lines" },
+    { key: "acne_score", label: "Acne", icon: CircleDot, mode: "higherWorse", descGood: "Lower visible markers", descAttention: "Some visible markers", descAlert: "Higher visible markers" },
+  ]
+
+  const metrics: MetricItem[] = metricDefs.map((d) => {
+    const value = clampPct(angleMetrics[d.key])
+    const status = statusByValue(value, d.mode)
+    const description = status === "good" ? d.descGood : status === "attention" ? d.descAttention : d.descAlert
+    return { name: d.label, value, status, description, icon: d.icon }
+  })
+
+  const reportImageUrl = pickReportImage(raw, tab)
+
+  const dots: Dot[] = [
+    { top: "32%", left: "38%" },
+    { top: "32%", left: "62%" },
+    { top: "52%", left: "50%" },
+    { top: "68%", left: "42%" },
+    { top: "68%", left: "58%" },
+  ]
+
+  return { conditions, metrics, reportImageUrl, dots }
+}
+
+function statusColor(status: StatusLevel) {
+  switch (status) {
+    case "good":
+      return "bg-emerald-500 text-emerald-600"
+    case "attention":
+      return "bg-orange-400 text-orange-500"
+    case "alert":
+      return "bg-red-500 text-red-500"
+  }
+}
+
+const Legend = () => (
+  <div className="flex items-center gap-3 text-[10px] font-semibold">
+    {[
+      { label: "GOOD", dot: "bg-emerald-500" },
+      { label: "PAY ATTENTION", dot: "bg-orange-400" },
+      { label: "ALERT", dot: "bg-red-500" },
+    ].map((x) => (
+      <div key={x.label} className="flex items-center gap-2">
+        <span className={`h-2 w-2 rounded-full ${x.dot}`} />
+        <span className="text-slate-500">{x.label}</span>
+      </div>
+    ))}
+  </div>
+)
+
+const SegmentedTabs = ({ value, onChange }: { value: Tab; onChange: (t: Tab) => void }) => (
+  <div className="inline-flex rounded-full bg-slate-100 p-1">
+    {tabs.map((t) => {
+      const active = t === value
+      return (
+        <button
+          key={t}
+          type="button"
+          onClick={() => onChange(t)}
+          className={[
+            "px-3 py-1 text-[11px] font-bold rounded-full transition",
+            active ? "bg-indigo-500 text-white shadow-sm" : "text-slate-600 hover:text-slate-900",
+          ].join(" ")}
+        >
+          {t}
+        </button>
+      )
+    })}
+  </div>
+)
+
+const ConditionRow = ({ name, value, status, fullWidth }: { name: string; value: number; status: StatusLevel; fullWidth?: boolean }) => {
+  const pct = clampPct(value)
+  return (
+    <div className={["flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3", fullWidth ? "col-span-2" : ""].join(" ")}>
+      <div className="flex-1 text-[13px] font-medium text-slate-700 leading-snug">{name}</div>
+      <div className={["text-[14px] font-semibold", status === "good" ? "text-emerald-600" : status === "attention" ? "text-orange-500" : "text-red-500"].join(" ")}>
+        {pct}%
+      </div>
+    </div>
+  )
+}
+
+const MetricCard = ({ name, value, status, description, icon: Icon, highlighted }: { name: string; value: number; status: StatusLevel; description: string; icon: React.ComponentType<{ size?: number }>; highlighted?: boolean }) => {
+  const pct = clampPct(value)
+  const dotText = statusColor(status)
+
+  return (
+    <div className={["rounded-2xl border bg-white px-4 py-3", highlighted ? "border-indigo-300 shadow-sm" : "border-slate-200"].join(" ")}>
+      <div className="mb-1 flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <Icon size={16} className="text-indigo-500" />
+          <div className="text-[13px] font-semibold text-slate-900">{name}</div>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className={`h-2 w-2 rounded-full ${dotText.split(" ")[0]}`} />
+          <span className={`text-[11px] font-extrabold ${dotText.split(" ")[1]}`}>{pct}%</span>
+        </div>
+      </div>
+      <div className="text-[11px] text-slate-500">{description}</div>
+    </div>
+  )
+}
+
+export default function SkinAnalysisReport({ report }: { report: VendorReportResponse }) {
+  const [activeTab, setActiveTab] = useState<Tab>("FRONT")
+
+  const vm = useMemo(() => toVM(report, activeTab), [report, activeTab])
+
+  return (
+    <div className="mx-auto w-full max-w-5xl p-6 text-slate-900">
+      <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(15,23,42,0.06)]">
+        <div className="flex flex-col gap-6 lg:flex-row">
+          <div className="w-full lg:w-[300px]">
+            <SegmentedTabs value={activeTab} onChange={setActiveTab} />
+
+            <div className="mt-4 rounded-3xl bg-slate-50 p-5">
+              <div className="relative mx-auto h-56 w-56 overflow-hidden rounded-full bg-slate-100">
+                {vm.reportImageUrl ? (
+                  <img src={vm.reportImageUrl} alt="Face analysis" className="h-full w-full object-cover" />
+                ) : (
+                  <div className="h-full w-full" />
+                )}
+
+                {vm.dots.map((pos, i) => (
+                  <span
+                    key={i}
+                    className="absolute h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.55)] ring-2 ring-white/80"
+                    style={{ top: pos.top, left: pos.left, transform: "translate(-50%, -50%)" }}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex-1">
+            <div className="mb-4 flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+              <h2 className="text-[16px] font-bold tracking-tight">Skin Analysis Report</h2>
+              <Legend />
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {vm.conditions.map((c) => (
+                <ConditionRow key={c.name} name={c.name} value={c.value} status={c.status} fullWidth={c.name.length > 22} />
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+        {vm.metrics.map((m) => (
+          <MetricCard
+            key={m.name}
+            name={m.name}
+            value={m.value}
+            status={m.status}
+            description={m.description}
+            icon={m.icon}
+            highlighted={m.name === "Hydration"}
+          />
+        ))}
+      </div>
+    </div>
+  )
+}
